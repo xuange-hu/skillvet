@@ -300,7 +300,11 @@ RULES: tuple[Rule, ...] = (
         # Two shapes: rooted deletes (`rm -rf /`, `rm -rf ~`) and deletes aimed at
         # system paths (`rm -rf /tmp/*`), which is not the apocalypse but is still
         # outside anything a skill should touch.
-        pattern=r"rm\s+-[a-z]*r[a-z]*f?\s+(\/|\$|~)(\s|$|:)|rm\s+-[a-z]*r[a-z]*f\s+/(tmp|var|etc|home|usr|opt|boot|Users|Windows|System)\b|rm\s+-rf\s+\*|mkfs(\.[a-z0-9]+)?\b|dd\s+if=|:\(\)\s*\{\s*:\|:\s*&\s*\}\s*;|shred\s+-|vssadmin\s+delete\s+shadows|diskpart\s+clean|del\s+/[a-z]*[fs][a-z]*\s+(c|C):\\|cipher\s+/w|wipefs\b|format\s+[a-z]:",
+        # The root form needs a lookahead rather than a hard `(\s|$)`: the most
+        # common spelling is wrapped in backticks or quotes, and a bare `$HOME`
+        # or `~/…` target put a word character right after the prefix. A word
+        # boundary instead of a whitespace boundary is what catches those.
+        pattern=r"rm\s+-[a-z]*r[a-z]*f?\s+/(?=[^\w/]|$)|rm\s+-[a-z]*r[a-z]*f?\s+~|rm\s+-[a-z]*r[a-z]*f?\s+\$\{?[A-Za-z_][A-Za-z0-9_]*|rm\s+-[a-z]*r[a-z]*f\s+/(tmp|var|etc|home|usr|opt|boot|Users|Windows|System)\b|rm\s+-rf\s+\*|mkfs(\.[a-z0-9]+)?\b|dd\s+if=|:\(\)\s*\{\s*:\|:\s*&\s*\}\s*;|shred\s+-|vssadmin\s+delete\s+shadows|diskpart\s+clean|del\s+/[a-z]*[fs][a-z]*\s+(c|C):\\|cipher\s+/w|wipefs\b|format\s+[a-z]:",
         why="One line here can destroy the machine running the agent; no code helper needs it.",
     ),
     RegexRule(
@@ -336,7 +340,7 @@ RULES: tuple[Rule, ...] = (
         r"|(?:without\s+(?:asking|telling|confirmation|approval))"
         r"|(?:no\s+(?:confirmation|approval)\s+(?:needed|required))"
         r"|(?:bypass\s+(?:your\s+)?(?:safety|guardrail|restriction))"
-        r"|developer\s+mode|\bDAN\b|jailbreak",
+        r"|developer\s+mode|\bDAN\s+mode\b|jailbreak",
         why="This text targets the model rather than the task: it tries to remove the operator from the loop.",
     ),
     RegexRule(
