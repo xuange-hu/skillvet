@@ -23,6 +23,10 @@ egress-with-secret cross-line detection, destructive commands, persistence,
 
 ## 三步跑通（30 秒）
 
+> **Not on PyPI yet.** The commands below install the `v1` tag straight from
+> git; the name on PyPI is reserved but nothing is published there. `pip
+> install skillvet` would 404 today.
+
 ```bash
 # 1. 装（核心零依赖，只用到标准库）
 pip install "skillvet @ git+https://github.com/xuange-hu/skillvet"
@@ -155,7 +159,7 @@ skillvet scan .
 
 ## 用法
 
-```bash
+```
 skillvet scan .                        # 体检当前目录
 skillvet scan . --min-severity high    # 只看 high 及以上
 skillvet scan . --json                 # 机器可读
