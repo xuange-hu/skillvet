@@ -1,5 +1,6 @@
 # skillvet v0.1.0
 
+
 [中文说明 / Chinese README](README_CN.md)
 
 > **给 AI Agent 技能包和 MCP 配置的静态安全体检工具。**
