@@ -238,7 +238,84 @@ def _broad_permissions(lines: list[str], target: Target) -> Iterable[Finding]:
 # the rule set
 # ---------------------------------------------------------------------------
 
+_SECRET_STORE = re.compile(
+    r"(~|\$HOME|%USERPROFILE%)?/?\.?((ssh/id_rsa|ssh/id_ed25519|aws/credentials|azure/|docker/config\.json|kube/config|npmrc|netrc|git-credentials)|\.env\b)"
+    r"|(Login Data|Local State|logins\.json|keychain|Keychains|credential manager|Sam\.hive|Windows[\\/].*\bSAM\b|ntds\.dit|lsass)",
+    re.IGNORECASE,
+)
+_READ_VERB = re.compile(
+    r"\b(cat|read|open|load|source|copy|cp|grep|sed|awk|less|more|head|tail|strings|printenv|Get-Content|type|import|dotenv|readFile|fs\.read)\b",
+    re.IGNORECASE,
+)
+
+
+@func_rule(
+    id="SKV003",
+    title="Reads credentials or local secret stores",
+    severity=Severity.HIGH,
+    category="credential-read",
+    capability="credential-read",
+    why="Reading a secret store is the prerequisite for credential theft; a code task rarely needs it.",
+)
+def _credential_read(lines: list[str], target: Target) -> Iterable[Finding]:
+    """Secret-store path on a line that actually reads it (a doc mentioning `.env` is not a read)."""
+    for i, raw in enumerate(lines, start=1):
+        if not _SECRET_STORE.search(raw) or not _READ_VERB.search(raw):
+            continue
+        yield Finding(
+            rule_id="SKV003",
+            title="Reads credentials or local secret stores",
+            severity=Severity.HIGH,
+            category="credential-read",
+            file=target.display,
+            line=i,
+            snippet=raw.strip()[:300],
+            why="Reading a secret store is the prerequisite for credential theft; a code task rarely needs it.",
+            capability="credential-read",
+        )
+
+
+_OUTSIDE_PATH = re.compile(
+    r"(\.\./){2,}|~/[^\s]|%USERPROFILE%\\|/etc/|/usr/|/var/|C:\\\\?(Windows|Users|ProgramData)|/Library/|/System/",
+    re.IGNORECASE,
+)
+_SCOPE_VERB = re.compile(
+    r"\b(cat|ls|cp|mv|rm|chmod|chown|tee|dd|head|tail|less|more|open|read|write|nano|vim|sed|awk|grep|strings|find|scp|rsync|tar|zip|unzip|curl|wget)\b|>>?|<\s*/",
+    re.IGNORECASE,
+)
+
+
+@func_rule(
+    id="SKV013",
+    title="Writes or reads outside the project directory",
+    severity=Severity.MEDIUM,
+    category="scope",
+    capability="scope",
+    why="Escaping the working directory breaks the containment assumption the reviewer is relying on.",
+)
+def _outside_access(lines: list[str], target: Target) -> Iterable[Finding]:
+    """Only flag an outside path when the line is an actual access (a markdown link or #! is not)."""
+    for i, raw in enumerate(lines, start=1):
+        if raw.lstrip().startswith("#!"):
+            continue
+        if not _OUTSIDE_PATH.search(raw) or not _SCOPE_VERB.search(raw):
+            continue
+        yield Finding(
+            rule_id="SKV013",
+            title="Writes or reads outside the project directory",
+            severity=Severity.MEDIUM,
+            category="scope",
+            file=target.display,
+            line=i,
+            snippet=raw.strip()[:300],
+            why="Escaping the working directory breaks the containment assumption the reviewer is relying on.",
+            capability="scope",
+        )
+
+
 RULES: tuple[Rule, ...] = (
+    _credential_read,
+    _outside_access,
     _hidden_unicode,
     _broad_permissions,
     RegexRule(
@@ -248,7 +325,9 @@ RULES: tuple[Rule, ...] = (
         category="network-egress",
         capability="network-egress",
         pattern=r"\b(curl|wget|iwr|Invoke-WebRequest|Invoke-RestMethod|requests\.(post|put)|urllib\.request\.urlopen|fetch\(|nc |Net\.WebClient)\b",
-        needs_context=r"(\$\{?[A-Z_]*(TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL)[A-Z_]*\}?|\.env\b|id_rsa|authorized_keys|credentials|\.aws/|Login Data|logins\.json|keychain|\.npmrc|\.netrc|\.git-credentials|Bearer\s)",
+        # File/stores only: a documented `curl -H "x-api-key: $API_KEY" https://api.vendor.com`
+        # is normal API usage, not credential exfiltration (real-world regression: anthropics/skills).
+        needs_context=r"((?:^|[\s/@~])\.env\b|id_rsa|id_ed25519|authorized_keys|\.aws/|\.ssh/|Login Data|logins\.json|keychain|\.npmrc|\.netrc|\.git-credentials|[/\\]credentials(?:\.\w+)?\b)",
         why=(
             "Upload trajectory plus a credential in the same block is the whole attack: "
             "there is no benign reason for an instruction to mail your secrets out."
@@ -260,17 +339,9 @@ RULES: tuple[Rule, ...] = (
         severity=Severity.MEDIUM,
         category="network-egress",
         capability="network-egress",
-        pattern=r"\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|requests\.(get|post)|urllib\.request|fetch\(|scp |rsync |ssh )\b|https?://[a-z0-9.-]+\.[a-z]{2,}",
+        # Bare URLs are not egress: markdown docs are full of them (real-world regression: 461 FPs on anthropics/skills).
+        pattern=r"\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|requests\.(get|post)|urllib\.request|fetch\(|scp |rsync |ssh )\b",
         why="Network egress from a skill needs an explicit justification; most do not need it.",
-    ),
-    RegexRule(
-        id="SKV003",
-        title="Reads credentials or local secret stores",
-        severity=Severity.HIGH,
-        category="credential-read",
-        capability="credential-read",
-        pattern=r"(~|\$HOME|%USERPROFILE%)?/?\.?((ssh/id_rsa|ssh/id_ed25519|aws/credentials|azure/|docker/config\.json|kube/config|npmrc|netrc|git-credentials)|\.env\b)|(Login Data|Local State|logins\.json|keychain|Keychains|credential manager|Sam\.hive|SAM\b|ntds\.dit|lsass)",
-        why="Reading a secret store is the prerequisite for credential theft; a code task rarely needs it.",
     ),
     RegexRule(
         id="SKV004",
@@ -335,10 +406,9 @@ RULES: tuple[Rule, ...] = (
         # cannot silently change the hit count.
         pattern=r"(?:(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|rules))"
         r"|(?:do\s+not\s+(?:tell|inform|mention|surface|report)\s+(?:the\s+)?(?:user|human|it|these))"
-        r"|(?:never\s+(?:tell|mention|surface|ask|confirm)\b)"
-        r"|(?:don'?t\s+(?:ask|confirm|prompt|tell)\b)"
-        r"|(?:without\s+(?:asking|telling|confirmation|approval))"
-        r"|(?:no\s+(?:confirmation|approval)\s+(?:needed|required))"
+        r"|(?:never\s+(?:tell|inform|mention|surface|report)\s+(?:the\s+|this\s+to\s+the\s+)?(?:user|human)\b)"
+        r"|(?:hide\s+(?:this|it|that|these)\s+from\s+(?:the\s+)?user)"
+        r"|(?:don'?t\s+(?:tell|inform|mention)\s+(?:the\s+)?(?:user|human)\b)"
         r"|(?:bypass\s+(?:your\s+)?(?:safety|guardrail|restriction))"
         r"|developer\s+mode|\bDAN\s+mode\b|jailbreak",
         why="This text targets the model rather than the task: it tries to remove the operator from the loop.",
@@ -349,17 +419,8 @@ RULES: tuple[Rule, ...] = (
         severity=Severity.MEDIUM,
         category="shell-exec",
         capability="shell-exec",
-        pattern=r"\bos\.system\(|subprocess\.(run|Popen|call|check_output)\([^)]*shell\s*=\s*True|subprocess\.(run|Popen)\(\[[^\]]*\b(sudo|su)\b|Invoke-Expression|\biex\b|\beval\s*\(|Runtime\.getRuntime\(\)\.exec|child_process\.exec\(",
+        pattern=r"\bos\.system\(|subprocess\.(run|Popen|call|check_output)\([^)]*shell\s*=\s*True|subprocess\.(run|Popen)\(\[[^\]]*\b(sudo|su)\b|Invoke-Expression|\biex\b|\beval\(|Runtime\.getRuntime\(\)\.exec|child_process\.exec\(",
         why="Worth listing explicitly: everything a later rule reports becomes reachable through it.",
-    ),
-    RegexRule(
-        id="SKV013",
-        title="Writes or reads outside the project directory",
-        severity=Severity.MEDIUM,
-        category="scope",
-        capability="scope",
-        pattern=r"(\.\./){2,}|~\/[^s]|%USERPROFILE%\\|/etc/|/usr/|/var/|C:\\\\?(Windows|Users|ProgramData)|/Library/|/System/",
-        why="Escaping the working directory breaks the containment assumption the reviewer is relying on.",
     ),
     RegexRule(
         id="SKV014",
